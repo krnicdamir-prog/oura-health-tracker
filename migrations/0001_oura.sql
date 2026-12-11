@@ -48,3 +48,13 @@ CREATE TABLE IF NOT EXISTS account_invites (
 );
 
 CREATE INDEX IF NOT EXISTS auth_attempts_time ON auth_attempts(occurred_at);
+
+CREATE TABLE IF NOT EXISTS oura_resilience (
+  user_id TEXT NOT NULL REFERENCES oura_connections(user_id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  level TEXT,
+  stress REAL,
+  daytime_recovery REAL,
+  sleep_recovery REAL,
+  PRIMARY KEY(user_id, day)
+);

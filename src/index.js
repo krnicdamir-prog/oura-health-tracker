@@ -161,7 +161,7 @@ async function logout(request,env) {
   return redirect('/login',eraseCookie());
 }
 async function ensureOuraSchema(env) {
-  const applied = await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='auth_attempts_time'").first();
+  const applied = await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='auth_attempts_time' AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_resilience')").first();
   if (applied) return;
   await env.DB.batch(migration.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => env.DB.prepare(sql)));
 }
@@ -258,6 +258,7 @@ export default {
       if (path === '/oura/callback') {
         if (method !== 'GET') return wrongMethod();
         if (!ouraEnabled(env) || url.origin !== env.APP_ORIGIN) return unavailable();
+        await ensureOuraSchema(env);
         const status = await finishOura(env,user,url.searchParams);
         if (status === 'connected') ctx.waitUntil(syncOura(env,user.id).catch(() => console.error('Oura sync unavailable')));
         return redirect('/?oura=' + status);

@@ -155,6 +155,7 @@ export async function finishOura(env, user, params) {
     // Reauthorization can link a different Oura account. Replace the data and credentials atomically.
     const results = await env.DB.batch([
       env.DB.prepare(`DELETE FROM oura_daily WHERE user_id=? AND ${activeSession}`).bind(user.id, ...session),
+      env.DB.prepare(`DELETE FROM oura_resilience WHERE user_id=? AND ${activeSession}`).bind(user.id, ...session),
       env.DB.prepare(`INSERT INTO oura_connections
         (user_id,generation,access_token,refresh_token,expires_at,history_cursor,next_sync_at)
         SELECT ?,?,?,?,?,?,? WHERE ${activeSession}
@@ -163,7 +164,7 @@ export async function finishOura(env, user, params) {
         next_sync_at=excluded.next_sync_at, last_synced_at=NULL, lease=NULL, lease_until=0, sync_state='pending'`)
         .bind(user.id, generation, ...credentials, localDay(), clock(), ...session)
     ]);
-    return results[1].meta.changes === 1 ? 'connected' : 'invalid';
+    return results[2].meta.changes === 1 ? 'connected' : 'invalid';
   } catch {
     return 'failed';
   }
@@ -171,7 +172,8 @@ export async function finishOura(env, user, params) {
 
 async function readCollection(name, access, start, end) {
   const url = new URL(name, apiUrl);
-  url.search = new URLSearchParams({start_date: start, end_date: end, fields: collections[name]});
+  url.search = new URLSearchParams({start_date: start, end_date: end});
+  if (collections[name]) url.searchParams.set('fields', collections[name]);
   const rows = [];
   for (let page = 0; page < 5; page++) {
     const response = await fetch(url, {
@@ -255,6 +257,34 @@ async function pullWindow(env, access, start, end) {
   return normalize(results, start, end);
 }
 
+const resilienceLevels = new Set(['limited','adequate','solid','strong','exceptional']);
+
+export function normalizeResilience(rows, start, end) {
+  const values = new Map();
+  for (const {day, level, contributors} of rows.filter(item => item && typeof item === 'object')) {
+    if (typeof day !== 'string' || !dayFormat.test(day) || day < start || day > end) continue;
+    const scores = [contributors?.stress, contributors?.daytime_recovery, contributors?.sleep_recovery].map(number);
+    const tier = resilienceLevels.has(level) ? level : null;
+    if (tier !== null || scores.some(value => value !== null)) values.set(day, [tier, ...scores]);
+  }
+  return values;
+}
+
+async function syncResilience(env, connection, access, today) {
+  const start = addDays(today, -13);
+  const rows = normalizeResilience(await readCollection('daily_resilience', access, start, addDays(today, 1)), start, today);
+  const {user_id:id, generation, lease} = connection;
+  const statements = [...rows].map(([day, values]) => env.DB.prepare(
+    `INSERT INTO oura_resilience (user_id,day,level,stress,daytime_recovery,sleep_recovery)
+    SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM oura_connections WHERE ${currentLease})
+    ON CONFLICT(user_id,day) DO UPDATE SET level=excluded.level,stress=excluded.stress,
+    daytime_recovery=excluded.daytime_recovery,sleep_recovery=excluded.sleep_recovery`)
+    .bind(id, day, ...values, id, generation, lease));
+  statements.push(env.DB.prepare(`DELETE FROM oura_resilience WHERE user_id=? AND day<?
+    AND EXISTS (SELECT 1 FROM oura_connections WHERE ${currentLease})`).bind(id, start, id, generation, lease));
+  await env.DB.batch(statements);
+}
+
 async function saveWindow(env, connection, days, nextCursor, start, end) {
   const keys = [connection.user_id, connection.generation, connection.lease];
   const statements = [env.DB.prepare(`DELETE FROM oura_daily WHERE user_id=? AND day BETWEEN ? AND ?
@@ -302,6 +332,8 @@ export async function syncOura(env, userId, manual = false) {
       if (!access) return false;
       days = await pullWindow(env, access, start, end);
     }
+    // Optional data must not delay history backfill or break existing health metrics.
+    if (!cursor || cursor === today) await syncResilience(env, connection, access, today).catch(() => {});
     await saveWindow(env, connection, days, nextCursor, start, end);
     return true;
   } catch (error) {
@@ -324,7 +356,7 @@ export async function scheduledSync(env) {
 
 export async function healthSnapshot(env, user) {
   const today = localDay();
-  const snapshot = {today, enabled: ouraEnabled(env), connection: null, days: []};
+  const snapshot = {today, enabled: ouraEnabled(env), connection: null, days: [], resilience: []};
   if (!snapshot.enabled) {
     if (user.role === 'admin') snapshot.setupIssues = ouraSetupIssues(env);
     return snapshot;
@@ -337,5 +369,11 @@ export async function healthSnapshot(env, user) {
   ]);
   snapshot.connection = status.results[0] || null;
   snapshot.days = data.results;
+  if (snapshot.connection) {
+    const resilience = await env.DB.prepare(
+      'SELECT day,level,stress,daytime_recovery,sleep_recovery FROM oura_resilience WHERE user_id=? AND day BETWEEN ? AND ? ORDER BY day DESC')
+      .bind(user.id, addDays(today, -13), today).all().catch(() => null);
+    snapshot.resilience = resilience?.results ?? [];
+  }
   return snapshot;
 }

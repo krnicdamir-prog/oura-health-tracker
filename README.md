@@ -17,6 +17,10 @@ Prvi uvoz počinje posljednjim mjesecom mjerenja. Zakazano pokretanje svakih 15 
 
 U D1 se spremaju pokazatelji koje dashboard prikazuje. OAuth tokeni šifriraju se AES-GCM ključem izvedenim iz postojećeg Cloudflare secreta pomoću HKDF-a. Rotacija `AUTH_MASTER_KEY` zahtijeva plan za postojeće lozinke i Oura veze. Ponovno povezivanje zamjenjuje postojeću vezu i ponovno uvozi mjerenja odabranog Oura računa.
 
+## Resilience
+
+Ploča prikazuje do 14 dana podataka koje Oura vrati iz `daily_resilience`: razinu, dnevni stres te dnevni i noćni oporavak. Nedostajući podatak nije nula. Neuspješan dohvat tih podataka ne prekida uvoz sna, pulsa i ostalih mjerenja. Lokalna provjera (Node.js 24): `node --test test/resilience.test.js`.
+
 ## Provjera objave
 
 Nakon svake objave provjeri da neprijavljeni zahtjevi na `/` i `/index.html` vode na `/login` te da `/api/health` vraća HTTP 401 uz `Cache-Control: no-store, private`. Za funkcionalnu provjeru prijavi se, otvori **Moj račun**, provjeri stanje veze i nakon Oura odobrenja provjeri datum zadnje sinkronizacije i stvarna mjerenja.

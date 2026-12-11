@@ -219,6 +219,43 @@ function renderRecovery() {
   }
 }
 
+function renderResilience() {
+  const linked = model.enabled && model.connection && model.connection.state !== 'reconnect';
+  element('resilience').hidden = !linked;
+  const data = model.resilience ?? [];
+  element('resilienceScroll').hidden = !data.length;
+  if (!linked) return;
+  const levels = {limited:'Limited', adequate:'Adequate', solid:'Solid', strong:'Strong', exceptional:'Exceptional'};
+  const latest = data.find(row => levels[row.level]);
+  const asOf = latest ? dateFormat.format(new Date(latest.day + 'T00:00:00Z')) : '';
+  element('resilienceDetail').textContent = latest
+    ? 'Zadnja dostupna razina: ' + levels[latest.level] + ' (' + asOf + '). Zadnjih 14 dana · — znači da nema podatka.'
+    : data.length ? 'Razina nije dostupna. Prikazani su doprinosi koje je Oura poslala.'
+    : 'Još nema podataka za Resilience iz Oure.';
+  const table = element('resilienceTable');
+  table.replaceChildren();
+  if (!data.length) return;
+  const byDay = new Map(data.map(row => [row.day, row]));
+  const dates = Array.from({length:14}, (_, offset) => {
+    const date = new Date(model.today + 'T00:00:00Z');
+    date.setUTCDate(date.getUTCDate() - offset);
+    return date;
+  });
+  const head = table.createTHead().insertRow();
+  appendCell(head,'th','Pokazatelj','metric-name').scope = 'col';
+  for (const date of dates) appendCell(head,'th',dateFormat.format(date)).scope = 'col';
+  const body = table.createTBody();
+  for (const [key,label] of [['level','Razina'], ['stress','Dnevni stres'],
+    ['daytime_recovery','Dnevni oporavak'], ['sleep_recovery','Noćni oporavak']]) {
+    const row = body.insertRow();
+    appendCell(row,'th',label,'metric-name').scope = 'row';
+    for (const day of dates) {
+      const value = byDay.get(dayKey(day))?.[key];
+      appendCell(row,'td',key === 'level' ? levels[value] ?? '—' : format(value,'score'));
+    }
+  }
+}
+
 function render() {
   if (!model) return;
   const {enabled,connection,days,setupIssues} = model;
@@ -250,6 +287,7 @@ function render() {
   }
   element('periodLabel').textContent = view === 'monthly' ? 'Mjesečni prosjeci · najnoviji mjesec prvi' : 'Dnevni pregled · najnoviji dan prvi';
   renderSummary();
+  renderResilience();
   if (days.length) {
     const periods = groups(model);
     renderTable(periods);
