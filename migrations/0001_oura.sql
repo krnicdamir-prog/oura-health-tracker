@@ -88,3 +88,19 @@ CREATE TABLE IF NOT EXISTS oura_extra_daily (
   metrics TEXT NOT NULL,
   PRIMARY KEY(user_id, day, source)
 );
+
+CREATE TABLE IF NOT EXISTS mcp_consent (
+  nonce_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL, state TEXT NOT NULL, challenge TEXT NOT NULL, expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mcp_codes (
+  code_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  challenge TEXT NOT NULL, expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mcp_grants (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  access_hash TEXT NOT NULL UNIQUE, refresh_hash TEXT NOT NULL UNIQUE,
+  access_expires INTEGER NOT NULL, refresh_expires INTEGER NOT NULL
+);

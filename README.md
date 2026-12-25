@@ -35,3 +35,11 @@ Pri objavi migracija je aditivna i pokreće se automatski pri prvom autentificir
 ## Dodatni pokazatelji
 
 Izbornik skupina uključuje detalje sna, doprinose Sleep Score i Readiness, aktivnosti, disanja i stresa, treninge i sesije te dnevni sažetak pulsa. Dodatni izvori koriste vlastite pokazivače uvoza; tri se izvora obrađuju po sinkronizaciji da se ograniči opterećenje. Za nove skupine koje traže dodatne Oura dozvole odaberi **Dopuni Oura pristup**, potvrdi odobrenje na Oura stranici i koristi isti račun. Ponovno povezivanje ponovno uvozi Oura povijest; ručni tlak ostaje. Sirovi valni oblici, identifikatori uređaja, osobni profil i korisničke oznake nisu potrebni za ovaj numerički dashboard i ne pohranjuju se.
+
+## Privatni ChatGPT konektor
+
+MCP endpoint: `https://oura-health-tracker.krnic-damir.workers.dev/mcp`. Koristi Streamable HTTP, OAuth 2 authorization code + S256 PKCE, Client ID Metadata Documents (CIMD) s točnim OpenAI produkcijskim identitetom i callbackom, te opseg `health:read`. Zahtijeva vlasnički (admin) račun i zaseban izričit pristanak u Trackeru. Jedini MCP alati su `get_health_status` i `get_health_data` (do 90 dana po pozivu). Vezani su isključivo uz identitet vlasnika izveden iz OAuth tokena. Nema pristupa drugim računima, zapisivanju, brisanju, izvornoj Oura autentikaciji ili tajnim ključevima.
+
+Access token traje jedan sat; refresh token se rotira i istječe nakon 180 dana neaktivnosti. **Moj račun → Opozovi ChatGPT pristup** odmah uklanja odobrenje, kodove i tokene, bez brisanja mjerenja. OAuth pristup je neovisan o Oura vezi; nije potrebno dijeliti lozinku ili ručno kopirati tokene. Javni su samo tehnički metapodaci. Dodavanje nove sheme je aditivno i nije potrebno omogućiti preview pristup produkcijskoj bazi.
+
+Lokalno pokreni `node --test test/*.test.js`. Nakon objave potvrdi da zahtjev prema `/mcp` bez tokena vraća 401, a OAuth metadata ispravno oglašava isti HTTPS resurs. Stvarni ChatGPT OAuth tijek treba provjeriti jednokratnim korisničkim odobrenjem prije korištenja privatnih mjerenja.

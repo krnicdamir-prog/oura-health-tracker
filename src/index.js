@@ -1,3 +1,4 @@
+import {handleMcp} from './mcp.js';
 import {finishOura, healthSnapshot, ouraEnabled, scheduledSync, savePressure, startOura, syncOura} from './oura.js';
 import migration from '../migrations/0001_oura.sql';
 
@@ -44,7 +45,8 @@ function authPage(mode, message='') {
 }
 function accountPage(user) {
   const invite = user.role === 'admin' ? `<form id="invite-form"><label for="invite-user">Korisničko ime novog korisnika</label><input id="invite-user" pattern="[a-zA-Z0-9_.-]+" minlength="3" maxlength="40" required><button type="submit">Izradi jednokratnu pozivnicu</button><p class="note" id="invite-result" aria-live="polite"></p><input id="invite-url" aria-label="Poveznica za pozivnicu" readonly hidden></form><script src="/account.js" defer></script>` : '';
-  return outer('Moj račun', `<h1>Moj račun</h1><p>Korisnik <strong>${escapeHtml(user.username)}</strong></p><p><a href="/">Otvori dashboard</a></p>${invite}<form method="post" action="/logout"><button type="submit">Odjavi se</button></form>`);
+  const mcp = user.role==='admin'?'<form method="post" action="/mcp/revoke"><p class="note">Privatni ChatGPT pristup: možeš ga opozvati bez brisanja mjerenja.</p><button type="submit">Opozovi ChatGPT pristup</button></form>':'';
+  return outer('Moj račun', `<h1>Moj račun</h1><p>Korisnik <strong>${escapeHtml(user.username)}</strong></p><p><a href="/">Otvori dashboard</a></p>${invite}${mcp}<form method="post" action="/logout"><button type="submit">Odjavi se</button></form>`);
 }
 
 function invitePage() {
@@ -161,7 +163,7 @@ async function logout(request,env) {
   return redirect('/login',eraseCookie());
 }
 async function ensureOuraSchema(env) {
-  const applied = await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='auth_attempts_time' AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_resilience') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_cardiovascular') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_cardio_cursors') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='blood_pressure') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_extra_daily')").first();
+  const applied = await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='auth_attempts_time' AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_resilience') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_cardiovascular') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_cardio_cursors') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='blood_pressure') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_extra_daily') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_grants') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_codes') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_consent')").first();
   if (applied) return;
   await env.DB.batch(migration.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => env.DB.prepare(sql)));
 }
@@ -214,6 +216,8 @@ export default {
     try {
       if (!env.DB || !env.AUTH_MASTER_KEY || env.AUTH_MASTER_KEY.length < 32)
         return responseHtml(outer('Postavke','<h1>Trenutačno nije dostupno</h1>'),503);
+      const mcpResponse=await handleMcp(request,env,{authenticated,ensureSchema:ensureOuraSchema});
+      if(mcpResponse)return mcpResponse;
       if (method === 'POST' && !sameOrigin(request)) return forbidden();
 
       if (path === '/auth.js' && method === 'GET') return await serveAsset(request, env);
@@ -290,7 +294,10 @@ export default {
       env.DB.prepare('DELETE FROM auth_attempts WHERE occurred_at<=?').bind(time - ATTEMPT_WINDOW),
       env.DB.prepare('DELETE FROM sessions WHERE expires_at<=? OR revoked_at<=?').bind(time, time - 3600),
       env.DB.prepare('DELETE FROM oura_oauth_states WHERE expires_at<=?').bind(time),
-      env.DB.prepare('DELETE FROM account_invites WHERE expires_at<=?').bind(time)
+      env.DB.prepare('DELETE FROM account_invites WHERE expires_at<=?').bind(time),
+      env.DB.prepare('DELETE FROM mcp_consent WHERE expires_at<=?').bind(time),
+      env.DB.prepare('DELETE FROM mcp_codes WHERE expires_at<=?').bind(time),
+      env.DB.prepare('DELETE FROM mcp_grants WHERE refresh_expires<=?').bind(time)
     ]);
     await scheduledSync(env);
   }
