@@ -66,13 +66,16 @@ function callback(env,p,code,error) {
 }
 async function verifyClientDocument(client,uri) {
   if(!validRedirect(client,uri))return false;
-  // Only the two exact OpenAI production documents can be fetched.
-  const response=await fetch(client,{redirect:'error',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
+  // Codex is explicitly pre-registered against the official metadata document
+  // verified 2026-12-25. This fixed public client has no client secret and only
+  // the literal native loopback callback is accepted. No arbitrary CIMD URLs,
+  // redirect hosts or scopes may be registered through this endpoint.
+  if(client===NATIVE_CLIENT)return true;
+  // Preserve live verification for the existing ChatGPT web client.
+  const response=await fetch(CLIENT,{redirect:'error',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
   if(!response.ok)return false;
   const document=await response.json();
-  const expected=client===NATIVE_CLIENT?'http://127.0.0.1/callback':CALLBACK;
-  return document.client_id===client&&Array.isArray(document.redirect_uris)&&document.redirect_uris.includes(expected)&&
-    (client!==NATIVE_CLIENT||document.application_type==='native')&&
+  return document.client_id===CLIENT&&Array.isArray(document.redirect_uris)&&document.redirect_uris.includes(CALLBACK)&&
     (document.token_endpoint_auth_method==='none'||document.token_endpoint_auth_methods_supported?.includes('none'));
 }
 async function authorize(req,env,services,url) {

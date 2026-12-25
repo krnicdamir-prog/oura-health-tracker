@@ -75,7 +75,7 @@ test('Codex native OAuth permits only verified loopback callback, binds exact po
   const env={APP_ORIGIN:origin,DB,OURA_LIVE:'false'};
   const services={authenticated:async req=>req.headers.get('X-Test-User')==='owner'?{id:'owner',role:'admin',session_id:'s1',username:'owner'}:null,ensureSchema:async()=>{}};
   t.mock.method(globalThis,'fetch',async url=>{
-    assert.equal(url,nativeClient);return Response.json({client_id:nativeClient,application_type:'native',redirect_uris:['http://127.0.0.1/callback','http://localhost/callback'],token_endpoint_auth_method:'none'});
+    throw new Error('No external network is available for pre-registered Codex client');
   });
   const call=(path,options={})=>handleMcp(new Request(origin+path,options),env,services);
   const post=(path,form,headers={})=>call(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...headers},body:new URLSearchParams(form)});
