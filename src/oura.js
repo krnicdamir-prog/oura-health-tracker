@@ -1,3 +1,4 @@
+import {sources,extraDefinitions,normalizeExtra} from './extra.js';
 const authorizeUrl = 'https://developer.ouraring.com/authorize';
 const tokenUrl = 'https://api.ouraring.com/oauth/token';
 const apiUrl = 'https://api.ouraring.com/v2/usercollection/';
@@ -66,7 +67,7 @@ export async function startOura(env, user) {
   const url = new URL(authorizeUrl);
   url.search = new URLSearchParams({
     response_type: 'code', client_id: env.OURA_CLIENT_ID, redirect_uri: env.APP_ORIGIN + callbackPath,
-    scope: 'daily', state, code_challenge: await sha256(verifier), code_challenge_method: 'S256'
+    scope: 'daily heart_health spo2 heartrate workout session', state, code_challenge: await sha256(verifier), code_challenge_method: 'S256'
   });
   return url.href;
 }
@@ -156,6 +157,9 @@ export async function finishOura(env, user, params) {
     const results = await env.DB.batch([
       env.DB.prepare(`DELETE FROM oura_daily WHERE user_id=? AND ${activeSession}`).bind(user.id, ...session),
       env.DB.prepare(`DELETE FROM oura_resilience WHERE user_id=? AND ${activeSession}`).bind(user.id, ...session),
+      env.DB.prepare(`DELETE FROM oura_cardiovascular WHERE user_id=? AND ${activeSession}`).bind(user.id, ...session),
+      env.DB.prepare(`DELETE FROM oura_cardio_cursors WHERE user_id=? AND ${activeSession}`).bind(user.id, ...session),
+      env.DB.prepare(`DELETE FROM oura_extra_daily WHERE user_id=? AND ${activeSession}`).bind(user.id, ...session),
       env.DB.prepare(`INSERT INTO oura_connections
         (user_id,generation,access_token,refresh_token,expires_at,history_cursor,next_sync_at)
         SELECT ?,?,?,?,?,?,? WHERE ${activeSession}
@@ -164,16 +168,24 @@ export async function finishOura(env, user, params) {
         next_sync_at=excluded.next_sync_at, last_synced_at=NULL, lease=NULL, lease_until=0, sync_state='pending'`)
         .bind(user.id, generation, ...credentials, localDay(), clock(), ...session)
     ]);
-    return results[2].meta.changes === 1 ? 'connected' : 'invalid';
+    return results[5].meta.changes === 1 ? 'connected' : 'invalid';
   } catch {
     return 'failed';
   }
 }
 
-async function readCollection(name, access, start, end) {
+async function readCollection(name, access, start, end, extra = false) {
   const url = new URL(name, apiUrl);
   url.search = new URLSearchParams({start_date: start, end_date: end});
-  if (collections[name]) url.searchParams.set('fields', collections[name]);
+  if (name==='heartrate') {
+    url.search = new URLSearchParams({start_datetime:addDays(start,-1)+'T00:00:00Z',end_datetime:end+'T00:00:00Z'});
+  } else if (collections[name] && !extra) url.searchParams.set('fields', collections[name]);
+  if (extra && sources[name] && name!=='heartrate') {
+    const fields = new Set(['day',...sources[name].fields.map(field=>field[3].split('.')[0])]);
+    if(name==='sleep') for(const f of ['type','total_sleep_duration']) fields.add(f);
+    if(name==='workout'||name==='session') {fields.clear();for(const f of ['day','start_datetime','end_datetime',...(name==='workout'?['calories','distance']:[])])fields.add(f);}
+    url.searchParams.set('fields',[...fields].join(','));
+  }
   const rows = [];
   for (let page = 0; page < 5; page++) {
     const response = await fetch(url, {
@@ -285,6 +297,90 @@ async function syncResilience(env, connection, access, today) {
   await env.DB.batch(statements);
 }
 
+const cardioCollections = {
+  daily_cardiovascular_age: ['pulse_wave_velocity','vascular_age'],
+  vO2_max: ['vo2_max']
+};
+export function normalizeCardio(name, rows, start, end) {
+  const values = new Map();
+  const columns = cardioCollections[name];
+  if (!columns) return values;
+  const ordered = rows.filter(row => row && typeof row === 'object')
+    .sort((a,b) => String(a.timestamp ?? '').localeCompare(String(b.timestamp ?? '')));
+  for (const row of ordered) {
+    if (typeof row.day !== 'string' || !dayFormat.test(row.day) || row.day < start || row.day > end) continue;
+    const valid = columns.map(key => Number.isFinite(row[key]) && row[key] > 0 ? row[key] : null);
+    if (valid.some(v => v !== null)) values.set(row.day, valid);
+  }
+  return values;
+}
+async function syncCardio(env, connection, access, today, name) {
+  const id = connection.user_id, keys = [id, connection.generation, connection.lease];
+  const earliest = firstHistoryDay(today);
+  const position = await env.DB.prepare('SELECT cursor FROM oura_cardio_cursors WHERE user_id=? AND collection=?').bind(id,name).first();
+  const cursor = position ? position.cursor : today;
+  const end = cursor && cursor >= earliest ? cursor : today;
+  const start = cursor && cursor >= earliest ? [addDays(end,-29),earliest].sort()[1] : addDays(today,-7);
+  const next = cursor && cursor >= earliest && start > earliest ? addDays(start,-1) : '';
+  const rows = normalizeCardio(name, await readCollection(name,access,start,addDays(end,1)),start,end);
+  // During history import, also refresh recent measurements after the initial window.
+  if (end < today) {
+    const recent = addDays(today,-7);
+    for (const [day,values] of normalizeCardio(name,await readCollection(name,access,recent,addDays(today,1)),recent,today))
+      rows.set(day,values);
+  }
+  const cols = cardioCollections[name];
+  const statements = [...rows].map(([day,values]) => env.DB.prepare(
+    `INSERT INTO oura_cardiovascular (user_id,day,${cols.join(',')})
+    SELECT ?,?,${cols.map(()=>'?').join(',')} WHERE EXISTS (SELECT 1 FROM oura_connections WHERE ${currentLease})
+    ON CONFLICT(user_id,day) DO UPDATE SET ${cols.map(col=>col+'=COALESCE(excluded.'+col+',oura_cardiovascular.'+col+')').join(',')}`)
+    .bind(id,day,...values,...keys));
+  statements.push(env.DB.prepare(`INSERT INTO oura_cardio_cursors(user_id,collection,cursor)
+    SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM oura_connections WHERE ${currentLease})
+    ON CONFLICT(user_id,collection) DO UPDATE SET cursor=excluded.cursor`).bind(id,name,next,...keys));
+  await env.DB.batch(statements);
+}
+async function syncExtra(env,connection,access,today,name) {
+  const id=connection.user_id,keys=[id,connection.generation,connection.lease],cursorName='extra:'+name;
+  const earliest=firstHistoryDay(today);
+  const position=await env.DB.prepare('SELECT cursor FROM oura_cardio_cursors WHERE user_id=? AND collection=?').bind(id,cursorName).first();
+  const cursor=position?position.cursor:today, importing=cursor && cursor>=earliest;
+  const end=importing?cursor:today, span=name==='heartrate'?3:29;
+  const start=[addDays(end,importing?-span:-Math.min(span,7)),earliest].sort()[1];
+  const next=importing&&start>earliest?addDays(start,-1):'';
+  const collected=normalizeExtra(name,await readCollection(name,access,start,addDays(end,1),true),start,end);
+  if(end<today) {
+    const recent=addDays(today,-Math.min(span,7));
+    for(const [day,metrics] of normalizeExtra(name,await readCollection(name,access,recent,addDays(today,1),true),recent,today))collected.set(day,metrics);
+  }
+  const statements=[...collected].map(([day,metrics])=>env.DB.prepare(`INSERT INTO oura_extra_daily(user_id,day,source,metrics)
+    SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM oura_connections WHERE ${currentLease})
+    ON CONFLICT(user_id,day,source) DO UPDATE SET metrics=excluded.metrics`).bind(id,day,name,JSON.stringify(metrics),...keys));
+  statements.push(env.DB.prepare(`INSERT INTO oura_cardio_cursors(user_id,collection,cursor)
+    SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM oura_connections WHERE ${currentLease})
+    ON CONFLICT(user_id,collection) DO UPDATE SET cursor=excluded.cursor`).bind(id,cursorName,next,...keys));
+  await env.DB.batch(statements);
+}
+export function normalizePressure(body, today) {
+  const time = body?.measured_at;
+  if (typeof time !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(time) ||
+    !Number.isFinite(Date.parse(time+'Z')) || new Date(time+'Z').toISOString().slice(0,16) !== time ||
+    time.slice(0,10) > today) return null;
+  const {systolic,diastolic,pulse} = body;
+  if (!Number.isInteger(systolic) || systolic < 40 || systolic > 300 ||
+    !Number.isInteger(diastolic) || diastolic < 20 || diastolic > 200 || systolic <= diastolic ||
+    (pulse != null && (!Number.isInteger(pulse) || pulse < 20 || pulse > 300))) return null;
+  return {measured_at:time,systolic,diastolic,pulse:pulse ?? null};
+}
+export async function savePressure(env,user,body) {
+  const value = normalizePressure(body,localDay());
+  if (!value) return false;
+  await env.DB.prepare(`INSERT INTO blood_pressure(user_id,measured_at,systolic,diastolic,pulse) VALUES(?,?,?,?,?)
+    ON CONFLICT(user_id,measured_at) DO UPDATE SET systolic=excluded.systolic,diastolic=excluded.diastolic,pulse=excluded.pulse`)
+    .bind(user.id,value.measured_at,value.systolic,value.diastolic,value.pulse).run();
+  return true;
+}
+
 async function saveWindow(env, connection, days, nextCursor, start, end) {
   const keys = [connection.user_id, connection.generation, connection.lease];
   const statements = [env.DB.prepare(`DELETE FROM oura_daily WHERE user_id=? AND day BETWEEN ? AND ?
@@ -334,6 +430,11 @@ export async function syncOura(env, userId, manual = false) {
     }
     // Optional data must not delay history backfill or break existing health metrics.
     if (!cursor || cursor === today) await syncResilience(env, connection, access, today).catch(() => {});
+    for (const name of Object.keys(cardioCollections)) await syncCardio(env,connection,access,today,name).catch(() => {});
+    // Additional collections are optional and have independent cursors. Limit network work per invocation.
+    const extraNames=Object.keys(sources);
+    const offset=Math.floor(time/900)%extraNames.length;
+    for(let i=0;i<3;i++) await syncExtra(env,connection,access,today,extraNames[(offset+i)%extraNames.length]).catch(()=>{});
     await saveWindow(env, connection, days, nextCursor, start, end);
     return true;
   } catch (error) {
@@ -356,7 +457,10 @@ export async function scheduledSync(env) {
 
 export async function healthSnapshot(env, user) {
   const today = localDay();
-  const snapshot = {today, enabled: ouraEnabled(env), connection: null, days: [], resilience: []};
+  const snapshot = {today, enabled: ouraEnabled(env), connection: null, days: [], resilience: [], cardiovascular: [], pressure: [], extraDefinitions};
+  const pressure = await env.DB.prepare('SELECT measured_at,systolic,diastolic,pulse FROM blood_pressure WHERE user_id=? AND measured_at>=? ORDER BY measured_at DESC')
+    .bind(user.id, firstHistoryDay(today)).all().catch(() => null);
+  snapshot.pressure = pressure?.results ?? [];
   if (!snapshot.enabled) {
     if (user.role === 'admin') snapshot.setupIssues = ouraSetupIssues(env);
     return snapshot;
@@ -374,6 +478,17 @@ export async function healthSnapshot(env, user) {
       'SELECT day,level,stress,daytime_recovery,sleep_recovery FROM oura_resilience WHERE user_id=? AND day BETWEEN ? AND ? ORDER BY day DESC')
       .bind(user.id, addDays(today, -13), today).all().catch(() => null);
     snapshot.resilience = resilience?.results ?? [];
+    const cardio = await env.DB.prepare('SELECT day,pulse_wave_velocity,vascular_age,vo2_max FROM oura_cardiovascular WHERE user_id=? AND day BETWEEN ? AND ? ORDER BY day DESC')
+      .bind(user.id,start,today).all().catch(() => null);
+    snapshot.cardiovascular = cardio?.results ?? [];
+    const extra=await env.DB.prepare('SELECT day,metrics FROM oura_extra_daily WHERE user_id=? AND day BETWEEN ? AND ? ORDER BY day DESC').bind(user.id,start,today).all().catch(()=>null);
+    const merged=new Map(snapshot.days.map(row=>[row.day,row]));
+    for(const row of extra?.results??[]) {
+      if(!merged.has(row.day))merged.set(row.day,{day:row.day});
+      try{Object.assign(merged.get(row.day),JSON.parse(row.metrics));}catch{}
+    }
+    snapshot.days=[...merged.values()].sort((a,b)=>b.day.localeCompare(a.day));
   }
   return snapshot;
 }
+

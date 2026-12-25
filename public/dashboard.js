@@ -1,4 +1,4 @@
-const metrics = [
+const baseMetrics = [
   ['sleep_score', 'Sleep Score', 'score'],
   ['readiness_score', 'Readiness', 'score'],
   ['activity_score', 'Activity', 'score'],
@@ -11,6 +11,8 @@ const metrics = [
   ['steps', 'Koraci', 'number']
 ];
 
+let metrics = [...baseMetrics];
+let metricGroup = 'Osnovni';
 const element = id => document.getElementById(id);
 const dateFormat = new Intl.DateTimeFormat('hr-HR', {day:'2-digit', month:'2-digit', timeZone:'UTC'});
 const monthFormat = new Intl.DateTimeFormat('hr-HR', {month:'short', year:'2-digit', timeZone:'UTC'});
@@ -33,10 +35,12 @@ function mean(values) {
 
 function format(value, type) {
   if (!Number.isFinite(value)) return '—';
+  if (type === 'clock') {const minute=Math.round(value)%1440;return String(Math.floor(minute/60)).padStart(2,'0')+':'+String(minute%60).padStart(2,'0');}
   if (type === 'duration') {
     const minutes = Math.round(value);
     return Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0');
   }
+  if (type === 'decimal') return new Intl.NumberFormat('hr-HR',{maximumFractionDigits:1}).format(value);
   if (type === 'temperature') return (value > 0 ? '+' : '') + value.toFixed(1).replace('.', ',');
   return numberFormat.format(value);
 }
@@ -86,7 +90,7 @@ function appendAverage(row, values, previousValues, key, type, className = '') {
   const value = mean(current);
   const cell = appendCell(row, 'td', format(value, type), className);
   if (value === null) cell.classList.add('muted');
-  if (current.length < 3 || previous.length < 3) return;
+  if (current.length < 3 || previous.length < 3 || !baseMetrics.some(metric=>metric[0]===key)) return;
 
   const baseline = mean(previous);
   const delta = type === 'temperature' ? Math.abs(baseline) - Math.abs(value)
@@ -111,7 +115,8 @@ function renderTable(periods) {
     appendCell(head, 'th', text, className).scope = 'col';
   }
   const body = table.createTBody();
-  metrics.forEach(([key,label,type], index) => {
+  metrics.forEach(([key,label,type,group='Osnovni'], index) => {
+    if (group !== metricGroup) return;
     const row = body.insertRow();
     const button = document.createElement('button');
     button.type = 'button';
@@ -256,11 +261,122 @@ function renderResilience() {
   }
 }
 
+const cardioMetrics = [
+  ['pulse_wave_velocity','PWV (m/s)'], ['vascular_age','Vaskularna dob (god.)'],
+  ['vo2_max','VO₂ max (ml/kg/min)'], ['hrv','HRV (ms)'],
+  ['systolic','Sistolički tlak (mmHg)'], ['diastolic','Dijastolički tlak (mmHg)']
+];
+const cardioFormat = new Intl.NumberFormat('hr-HR',{maximumFractionDigits:1});
+const formatCardio = v => Number.isFinite(v) ? cardioFormat.format(v) : '—';
+function cardioRows(key) {
+  if (key === 'hrv') return model.days.map(row => ({day:row.day,value:row.hrv}));
+  if (key === 'systolic' || key === 'diastolic') {
+    // Each date gets equal weight, even if measured multiple times.
+    const groups = new Map();
+    for (const row of model.pressure ?? []) {
+      const day = row.measured_at.slice(0,10);
+      if (!groups.has(day)) groups.set(day,[]);
+      groups.get(day).push(row[key]);
+    }
+    return [...groups].map(([day,values]) => ({day,value:mean(values)}));
+  }
+  return (model.cardiovascular ?? []).map(row=>({day:row.day,value:row[key]}));
+}
+function cardioWindow(key,days) {
+  const end = new Date(model.today+'T00:00:00Z');
+  end.setUTCDate(end.getUTCDate()-days+1);
+  return cardioRows(key).filter(row=>row.day>=dayKey(end) && row.day<=model.today && Number.isFinite(row.value));
+}
+function renderCardioChart() {
+  const key = element('cardioMetric').value;
+  const count = Number(element('cardioPeriod').value);
+  const rows = cardioWindow(key,count).sort((a,b)=>a.day.localeCompare(b.day));
+  const svg = element('cardioChart');
+  svg.replaceChildren();
+  svg.setAttribute('aria-label',cardioMetrics.find(metric=>metric[0]===key)[1]+' · '+count+' dana');
+  if (!rows.length) {
+    graphic(svg,'text',{x:350,y:95,'text-anchor':'middle',fill:'#587087'},'Nema mjerenja u ovom razdoblju.');
+    return;
+  }
+  const values = rows.map(row=>row.value), min=Math.min(...values), max=Math.max(...values);
+  const pad=(max-min || Math.max(min*0.05,0.1))*0.15;
+  const x = day => 65 + (count-1-(Date.parse(model.today)-Date.parse(day))/86400000)/(count-1)*610;
+  const y = v => 153-(v-min+pad)/(max-min+2*pad)*118;
+  for (const tick of new Set([min,(min+max)/2,max])) {
+    graphic(svg,'line',{x1:65,x2:675,y1:y(tick),y2:y(tick),stroke:'#e0e6ee'});
+    graphic(svg,'text',{x:55,y:y(tick)+4,'text-anchor':'end',fill:'#526479','font-size':12},formatCardio(tick));
+  }
+  for(const offset of [count-1,Math.floor(count/2),0]) {
+    const d=new Date(model.today+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-offset);
+    graphic(svg,'text',{x:x(dayKey(d)),y:185,'text-anchor':'middle',fill:'#526479','font-size':12},dateFormat.format(d));
+  }
+  rows.forEach((row,i)=>{
+    const prev=rows[i-1];
+    if(prev) graphic(svg,'line',{x1:x(prev.day),x2:x(row.day),y1:y(prev.value),y2:y(row.value),stroke:'#315ed1','stroke-width':2,'stroke-dasharray':Date.parse(row.day)-Date.parse(prev.day)>86400000?'4 4':'none'});
+    const dot=graphic(svg,'circle',{cx:x(row.day),cy:y(row.value),r:3,fill:'#315ed1'});
+    graphic(dot,'title',{},row.day+' · '+formatCardio(row.value));
+  });
+}
+function renderCardio() {
+  const table=element('cardioTable');table.replaceChildren();
+  const head=table.createTHead().insertRow();
+  for(const label of ['Pokazatelj','Zadnja vrijednost','Datum','Ø 30 d','Ø 90 d','Ø 365 d']) appendCell(head,'th',label,label==='Pokazatelj'?'metric-name':'').scope='col';
+  const body=table.createTBody();
+  for(const [key,label] of cardioMetrics) {
+    const row=body.insertRow();appendCell(row,'th',label,'metric-name').scope='row';
+    const latest=cardioRows(key).filter(r=>Number.isFinite(r.value)).sort((a,b)=>b.day.localeCompare(a.day))[0];
+    const pressureLatest=(key==='systolic'||key==='diastolic')?model.pressure?.[0]:null;
+    appendCell(row,'td',formatCardio(pressureLatest?pressureLatest[key]:latest?.value));
+    appendCell(row,'td',latest?.day??'—');
+    for(const period of [30,90,365]) {
+      const data=cardioWindow(key,period);
+      const cell=appendCell(row,'td',formatCardio(mean(data.map(r=>r.value))));
+      cell.title=data.length+' dana s mjerenjem';
+    }
+  }
+  const history=element('pressureTable');history.replaceChildren();
+  const h=history.createTHead().insertRow();
+  for(const label of ['Datum i vrijeme','Tlak (mmHg)','Puls (bpm)']) appendCell(h,'th',label).scope='col';
+  const b=history.createTBody();
+  for(const entry of model.pressure??[]) {
+    const row=b.insertRow();
+    appendCell(row,'th',entry.measured_at.replace('T',' ')).scope='row';
+    appendCell(row,'td',entry.systolic+'/'+entry.diastolic);
+    appendCell(row,'td',formatCardio(entry.pulse));
+  }
+  if(!(model.pressure??[]).length) appendCell(b.insertRow(),'td','Još nema ručnih mjerenja.').colSpan=3;
+  if(!element('pressureTime').value) {
+    const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Zagreb',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).map(({type,value})=>[type,value]));
+    element('pressureTime').value=parts.year+'-'+parts.month+'-'+parts.day+'T'+parts.hour+':'+parts.minute;
+  }
+  renderCardioChart();
+}
+for(const id of ['cardioMetric','cardioPeriod']) element(id).addEventListener('change',()=>{if(model)renderCardioChart();});
+element('pressureForm').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const button=event.currentTarget.querySelector('button');
+  button.disabled=true;
+  const status=element('pressureStatus');
+  try {
+    const response=await fetch('/api/health/pressure',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+      measured_at:element('pressureTime').value,
+      systolic:Number(element('pressureSys').value),diastolic:Number(element('pressureDia').value),
+      pulse:element('pressurePulse').value?Number(element('pressurePulse').value):null
+    })});
+    if(!response.ok) throw new Error('save');
+    status.textContent='Mjerenje je spremljeno.';
+    for(const id of ['pressureSys','pressureDia','pressurePulse','pressureTime']) element(id).value='';
+    await load();
+  } catch {status.textContent='Mjerenje nije spremljeno. Provjeri datum i vrijednosti pa pokušaj ponovno.';}
+  finally {button.disabled=false;}
+});
+
 function render() {
   if (!model) return;
   const {enabled,connection,days,setupIssues} = model;
   const linked = !!connection && connection.state !== 'reconnect';
-  element('connect').hidden = !enabled || linked;
+  element('connect').hidden = !enabled;
+  element('connect').textContent = linked ? 'Dopuni Oura pristup' : 'Poveži Oura račun';
   element('refresh').hidden = !linked;
   element('connection').classList.toggle('live',linked);
   element('connection').textContent = linked ? 'Oura povezana' : 'Oura nije povezana';
@@ -286,8 +402,18 @@ function render() {
     tab.setAttribute('aria-pressed',String(active));
   }
   element('periodLabel').textContent = view === 'monthly' ? 'Mjesečni prosjeci · najnoviji mjesec prvi' : 'Dnevni pregled · najnoviji dan prvi';
+  metrics=[...baseMetrics,...(model.extraDefinitions??[])];
+  const select=element('metricGroup');
+  const available=[...new Set(metrics.map(metric=>metric[3]??'Osnovni'))];
+  if(!available.includes(metricGroup)) metricGroup='Osnovni';
+  if(select.options.length!==available.length) {
+    select.replaceChildren(...available.map(name=>{const option=document.createElement('option');option.value=name;option.textContent=name;return option;}));
+  }
+  select.value=metricGroup;
+  if((metrics[selected]?.[3]??'Osnovni')!==metricGroup)selected=metrics.findIndex(m=>(m[3]??'Osnovni')===metricGroup);
   renderSummary();
   renderResilience();
+  renderCardio();
   if (days.length) {
     const periods = groups(model);
     renderTable(periods);
@@ -328,7 +454,10 @@ for (const tab of tabs) {
   });
 }
 
+element('metricGroup').addEventListener('change',event=>{metricGroup=event.target.value;render();});
+
 element('connect').addEventListener('click', async event => {
+  if(model?.connection && model.connection.state!=='reconnect' && !confirm('Oura će zatražiti dodatna odobrenja za podatke o srcu, kisiku, pulsu, treninzima i sesijama. Koristi isti Oura račun. Povijest Oure će se ponovno uvesti; ručno uneseni tlak ostaje spremljen. Nastaviti?'))return;
   const button = event.currentTarget;
   button.disabled = true;
   try {
@@ -367,3 +496,4 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => {
   if (!document.hidden) load();
 },30000);
+
