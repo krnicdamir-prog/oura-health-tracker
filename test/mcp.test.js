@@ -66,3 +66,41 @@ test('date selection rejects invalid ranges and never leaks unselected rows',()=
   assert.equal(selectHealth(snapshot,{fields:['user_id']}),null);
   assert.deepEqual(selectHealth(snapshot,{start_date:'2026-12-25',fields:['hrv']}).days,[{day:'2026-12-25',hrv:24}]);
 });
+
+
+test('Codex native OAuth permits only verified loopback callback, binds exact port and client, and requires owner consent',async t=>{
+  const DB=dbAdapter();t.after(()=>DB.db.close());
+  DB.db.exec("INSERT INTO users VALUES('owner','owner','admin'),('other','other','member');");
+  const nativeClient='https://chatgpt.com/oauth/codex/client.json',local='http://127.0.0.1:49153/callback';
+  const env={APP_ORIGIN:origin,DB,OURA_LIVE:'false'};
+  const services={authenticated:async req=>req.headers.get('X-Test-User')==='owner'?{id:'owner',role:'admin',session_id:'s1',username:'owner'}:null,ensureSchema:async()=>{}};
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(url,nativeClient);return Response.json({client_id:nativeClient,application_type:'native',redirect_uris:['http://127.0.0.1/callback','http://localhost/callback'],token_endpoint_auth_method:'none'});
+  });
+  const call=(path,options={})=>handleMcp(new Request(origin+path,options),env,services);
+  const post=(path,form,headers={})=>call(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',...headers},body:new URLSearchParams(form)});
+  const owner={'X-Test-User':'owner',Origin:origin};
+  const verifier='d'.repeat(43),challenge=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))).toString('base64url');
+  const query={client_id:nativeClient,redirect_uri:local,response_type:'code',scope,resource,code_challenge_method:'S256',code_challenge:challenge,state:'native-test'};
+  const authorize=(q,headers={})=>call('/mcp/oauth/authorize?'+new URLSearchParams(q),{headers});
+  for(const uri of ['https://example.test/callback','http://127.0.0.1.evil.test:49153/callback','http://127.0.0.1:49153/other','http://127.0.0.1:49153/callback?x=1',redirect,'http://127.0.0.1:80/callback'])assert.equal((await authorize({...query,redirect_uri:uri},owner)).status,400);
+  assert.equal((await authorize({...query,client_id:client},owner)).status,400);
+  assert.equal((await authorize(query)).status,303);
+  const consent=await authorize(query,owner);assert.equal(consent.status,200);
+  const nonce=(await consent.text()).match(/name="nonce" value="([a-f0-9]+)"/)[1];
+  const allowed=await post('/mcp/oauth/authorize',{nonce,decision:'allow'},owner);assert.equal(allowed.status,303);
+  const cb=new URL(allowed.headers.get('Location'));assert.equal(cb.origin,'http://127.0.0.1:49153');assert.equal(cb.pathname,'/callback');assert.equal(cb.searchParams.get('iss'),origin);
+  const exchange={client_id:nativeClient,resource,grant_type:'authorization_code',code:cb.searchParams.get('code'),code_verifier:verifier,redirect_uri:local};
+  assert.equal((await post('/mcp/oauth/token',{...exchange,redirect_uri:'http://127.0.0.1:49154/callback'})).status,400);
+  assert.equal((await post('/mcp/oauth/token',{...exchange,client_id:client,redirect_uri:redirect})).status,400);
+  assert.equal((await post('/mcp/oauth/token',{...exchange,resource:'https://wrong.test'})).status,400);
+  const issued=await post('/mcp/oauth/token',exchange);assert.equal(issued.status,200);const grant=await issued.json();
+  assert.equal((await post('/mcp/oauth/token',exchange)).status,400);
+  const read=async token=>call('/mcp',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})});
+  assert.equal((await read(grant.access_token)).status,200);
+  const refresh={resource,grant_type:'refresh_token',refresh_token:grant.refresh_token};
+  assert.equal((await post('/mcp/oauth/token',{...refresh,client_id:client})).status,400);
+  const renewed=await post('/mcp/oauth/token',{...refresh,client_id:nativeClient});assert.equal(renewed.status,200);const newGrant=await renewed.json();
+  assert.equal((await read(grant.access_token)).status,401);assert.equal((await read(newGrant.access_token)).status,200);
+  assert.equal((await post('/mcp/revoke',{},owner)).status,200);assert.equal((await read(newGrant.access_token)).status,401);
+});

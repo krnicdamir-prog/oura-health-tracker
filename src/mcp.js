@@ -1,6 +1,7 @@
 import {healthSnapshot} from './oura.js';
 
 const CLIENT='https://chatgpt.com/oauth/client.json';
+const NATIVE_CLIENT='https://chatgpt.com/oauth/codex/client.json';
 const CALLBACK='https://chatgpt.com/connector_platform_oauth_redirect';
 const SCOPE='health:read';
 const CLOCK=()=>Math.floor(Date.now()/1000);
@@ -23,7 +24,15 @@ const resource=env=>env.APP_ORIGIN+'/mcp';
 const metadata=env=>env.APP_ORIGIN+'/.well-known/oauth-protected-resource/mcp';
 const originOk=(request,env)=>request.headers.get('Origin')===env.APP_ORIGIN;
 const authError=env=>json({error:'invalid_token'},401,{'WWW-Authenticate':'Bearer resource_metadata="'+metadata(env)+'", scope="'+SCOPE+'"'});
-const formOk=p=>p&&p.get('client_id')===CLIENT;
+const formOk=p=>p&&[CLIENT,NATIVE_CLIENT].includes(p.get('client_id'));
+const native=p=>p.get('client_id')===NATIVE_CLIENT;
+const validRedirect=(client,uri)=>{
+  if(client===CLIENT)return uri===CALLBACK;
+  if(client!==NATIVE_CLIENT||typeof uri!=='string')return false;
+  // RFC 8252: native apps bind an ephemeral port on the literal loopback address.
+  const match=uri.match(/^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/callback$/);
+  return !!match&&Number(match[1])>=1024&&Number(match[1])<=65535;
+};
 const canonicalDay=s=>typeof s==='string'&&day.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 const shift=(s,n)=>new Date(Date.parse(s+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
 
@@ -44,23 +53,26 @@ async function readForm(req) {
 }
 function validAuthorization(p,env) {
   for(const key of new Set(p.keys()))if(p.getAll(key).length!==1)return false;
-  return formOk(p)&&p.get('redirect_uri')===CALLBACK&&p.get('response_type')==='code'&&
+  return formOk(p)&&validRedirect(p.get('client_id'),p.get('redirect_uri'))&&p.get('response_type')==='code'&&
     p.get('scope')===SCOPE&&p.get('resource')===resource(env)&&p.get('code_challenge_method')==='S256'&&
     challenge.test(p.get('code_challenge')||'')&&typeof p.get('state')==='string'&&p.get('state').length>=1&&p.get('state').length<=1000;
 }
 function callback(env,p,code,error) {
-  const url=new URL(CALLBACK);
+  const url=new URL(p.redirect_uri??CALLBACK);
   url.searchParams.set('iss',env.APP_ORIGIN);
   url.searchParams.set('state',p.state);
   if(code)url.searchParams.set('code',code);else url.searchParams.set('error',error);
   return redirect(url.href);
 }
-async function verifyClientDocument() {
-  // Do not fetch arbitrary client IDs: only the exact OpenAI production document.
-  const response=await fetch(CLIENT,{redirect:'error',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
+async function verifyClientDocument(client,uri) {
+  if(!validRedirect(client,uri))return false;
+  // Only the two exact OpenAI production documents can be fetched.
+  const response=await fetch(client,{redirect:'error',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
   if(!response.ok)return false;
   const document=await response.json();
-  return document.client_id===CLIENT&&Array.isArray(document.redirect_uris)&&document.redirect_uris.includes(CALLBACK)&&
+  const expected=client===NATIVE_CLIENT?'http://127.0.0.1/callback':CALLBACK;
+  return document.client_id===client&&Array.isArray(document.redirect_uris)&&document.redirect_uris.includes(expected)&&
+    (client!==NATIVE_CLIENT||document.application_type==='native')&&
     (document.token_endpoint_auth_method==='none'||document.token_endpoint_auth_methods_supported?.includes('none'));
 }
 async function authorize(req,env,services,url) {
@@ -70,24 +82,27 @@ async function authorize(req,env,services,url) {
     const user=await services.authenticated(req,env);
     if(!user)return redirect('/login?next='+encodeURIComponent(url.pathname+url.search));
     if(user.role!=='admin')return html('<h1>Pristup nije dopušten</h1><p>Konektor je dostupan samo vlasničkom računu.</p>',403);
-    if(!await verifyClientDocument().catch(()=>false))return html('<h1>Nije moguće provjeriti ChatGPT</h1><p>Nije odobren pristup podacima. Pokušaj ponovno kasnije.</p>',503);
+    if(!await verifyClientDocument(url.searchParams.get('client_id'),url.searchParams.get('redirect_uri')).catch(()=>false))return html('<h1>Nije moguće provjeriti ChatGPT</h1><p>Nije odobren pristup podacima. Pokušaj ponovno kasnije.</p>',503);
     await services.ensureSchema(env);
     const nonce=random();
-    await env.DB.prepare('INSERT INTO mcp_consent(nonce_hash,user_id,session_id,state,challenge,expires_at) VALUES(?,?,?,?,?,?)')
-      .bind(await hash(nonce),user.id,user.session_id,url.searchParams.get('state'),url.searchParams.get('code_challenge'),CLOCK()+600).run();
-    return html('<h1>Odobri privatni pristup ChatGPT-u</h1><p>Račun: <b>'+escape(user.username)+'</b></p><p>ChatGPT će moći čitati svu dostupnu povijest Oura mjerenja i ručno uneseni tlak. Podaci će se vraćati u ChatGPT kad zatražiš analizu. Ne može mijenjati ili brisati mjerenja niti pristupiti drugim korisnicima.</p><p>Odobrenje zamjenjuje prethodnu ChatGPT vezu. Možeš ga opozvati u izborniku Moj račun.</p><form method="post" action="/mcp/oauth/authorize"><input type="hidden" name="nonce" value="'+nonce+'"><button name="decision" value="allow">Odobri čitanje</button><button name="decision" value="deny" class="secondary">Odbij</button></form>');
+    const p=url.searchParams, values=[await hash(nonce),user.id,user.session_id,p.get('state'),p.get('code_challenge'),CLOCK()+600];
+    if(native(p))await env.DB.prepare('INSERT INTO mcp_native_consent(nonce_hash,user_id,session_id,state,challenge,expires_at,redirect_uri) VALUES(?,?,?,?,?,?,?)').bind(...values,p.get('redirect_uri')).run();
+    else await env.DB.prepare('INSERT INTO mcp_consent(nonce_hash,user_id,session_id,state,challenge,expires_at) VALUES(?,?,?,?,?,?)').bind(...values).run();
+    return html('<h1>Odobri privatni pristup ChatGPT-u</h1><p>Račun: <b>'+escape(user.username)+'</b></p><p>ChatGPT će moći čitati svu dostupnu povijest Oura mjerenja i ručno uneseni tlak. Podaci će se vraćati u ChatGPT kad zatražiš analizu. Ne može mijenjati ili brisati mjerenja niti pristupiti drugim korisnicima.</p><p>Odobrenje zamjenjuje prethodnu vezu za istu aplikaciju (ChatGPT ili Codex). Možeš ga opozvati u izborniku Moj račun.</p><form method="post" action="/mcp/oauth/authorize"><input type="hidden" name="nonce" value="'+nonce+'"><button name="decision" value="allow">Odobri čitanje</button><button name="decision" value="deny" class="secondary">Odbij</button></form>');
   }
   if(!originOk(req,env))return html('<h1>Neispravan zahtjev</h1>',403);
   const user=await services.authenticated(req,env), p=await readForm(req);
   if(user?.role!=='admin'||!p||!hex.test(p.get('nonce')||'')||!['allow','deny'].includes(p.get('decision')))return html('<h1>Pristup nije odobren</h1>',403);
   await services.ensureSchema(env);
-  const record=await env.DB.prepare('DELETE FROM mcp_consent WHERE nonce_hash=? AND user_id=? AND session_id=? AND expires_at>? RETURNING state,challenge')
-    .bind(await hash(p.get('nonce')),user.id,user.session_id,CLOCK()).first();
+  const values=[await hash(p.get('nonce')),user.id,user.session_id,CLOCK()];
+  const nativeRecord=await env.DB.prepare('DELETE FROM mcp_native_consent WHERE nonce_hash=? AND user_id=? AND session_id=? AND expires_at>? RETURNING state,challenge,redirect_uri').bind(...values).first();
+  const record=nativeRecord??await env.DB.prepare('DELETE FROM mcp_consent WHERE nonce_hash=? AND user_id=? AND session_id=? AND expires_at>? RETURNING state,challenge').bind(...values).first();
   if(!record)return html('<h1>Zahtjev je istekao</h1><p>Ponovi povezivanje iz ChatGPT-a.</p>',400);
   if(p.get('decision')==='deny')return callback(env,record,null,'access_denied');
   const code=random();
-  await env.DB.prepare('INSERT INTO mcp_codes(code_hash,user_id,challenge,expires_at) VALUES(?,?,?,?)')
-    .bind(await hash(code),user.id,record.challenge,CLOCK()+120).run();
+  const codeValues=[await hash(code),user.id,record.challenge,CLOCK()+120];
+  if(nativeRecord)await env.DB.prepare('INSERT INTO mcp_native_codes(code_hash,user_id,challenge,expires_at,redirect_uri) VALUES(?,?,?,?,?)').bind(...codeValues,record.redirect_uri).run();
+  else await env.DB.prepare('INSERT INTO mcp_codes(code_hash,user_id,challenge,expires_at) VALUES(?,?,?,?)').bind(...codeValues).run();
   return callback(env,record,code,null);
 }
 async function token(req,env,services) {
@@ -98,25 +113,27 @@ async function token(req,env,services) {
   if(p.get('grant_type')==='authorization_code' ? p.get('resource')!==resource(env) : p.has('resource')&&p.get('resource')!==resource(env))return err('invalid_target');
   if(p.has('scope')&&p.get('scope')!==SCOPE)return err('invalid_scope');
   await services.ensureSchema(env);
+  const desktop=native(p),codes=desktop?'mcp_native_codes':'mcp_codes',grants=desktop?'mcp_native_grants':'mcp_grants';
   const access=random(),refresh=random(),now=CLOCK();
   const values=[await hash(access),await hash(refresh),now+3600,now+180*86400];
   if(p.get('grant_type')==='authorization_code'){
-    if(p.get('redirect_uri')!==CALLBACK||!hex.test(p.get('code')||'')||!pkce.test(p.get('code_verifier')||''))return err('invalid_grant');
+    if(!validRedirect(p.get('client_id'),p.get('redirect_uri'))||!hex.test(p.get('code')||'')||!pkce.test(p.get('code_verifier')||''))return err('invalid_grant');
     const match=[await hash(p.get('code')),await pkceHash(p.get('code_verifier')),now];
-    const condition="code_hash=? AND challenge=? AND expires_at>? AND EXISTS(SELECT 1 FROM users WHERE id=mcp_codes.user_id AND role='admin')";
+    if(desktop)match.push(p.get('redirect_uri'));
+    const condition=`code_hash=? AND challenge=? AND expires_at>?${desktop?' AND redirect_uri=?':''} AND EXISTS(SELECT 1 FROM users WHERE id=${codes}.user_id AND role='admin')`;
     // Claim and consume the code atomically. Revocation cannot race a token mint.
     const writes=await env.DB.batch([
-      env.DB.prepare(`INSERT INTO mcp_grants(user_id,access_hash,refresh_hash,access_expires,refresh_expires)
-        SELECT user_id,?,?,?,? FROM mcp_codes WHERE ${condition}
+      env.DB.prepare(`INSERT INTO ${grants}(user_id,access_hash,refresh_hash,access_expires,refresh_expires)
+        SELECT user_id,?,?,?,? FROM ${codes} WHERE ${condition}
         ON CONFLICT(user_id) DO UPDATE SET access_hash=excluded.access_hash,refresh_hash=excluded.refresh_hash,
         access_expires=excluded.access_expires,refresh_expires=excluded.refresh_expires`).bind(...values,...match),
-      env.DB.prepare(`DELETE FROM mcp_codes WHERE ${condition}`).bind(...match)
+      env.DB.prepare(`DELETE FROM ${codes} WHERE ${condition}`).bind(...match)
     ]);
     if(writes[0].meta.changes!==1||writes[1].meta.changes!==1)return err('invalid_grant');
   }else if(p.get('grant_type')==='refresh_token'){
     if(!hex.test(p.get('refresh_token')||''))return err('invalid_grant');
-    const result=await env.DB.prepare(`UPDATE mcp_grants SET access_hash=?,refresh_hash=?,access_expires=?,refresh_expires=?
-      WHERE refresh_hash=? AND refresh_expires>? AND EXISTS(SELECT 1 FROM users WHERE id=mcp_grants.user_id AND role='admin')`)
+    const result=await env.DB.prepare(`UPDATE ${grants} SET access_hash=?,refresh_hash=?,access_expires=?,refresh_expires=?
+      WHERE refresh_hash=? AND refresh_expires>? AND EXISTS(SELECT 1 FROM users WHERE id=${grants}.user_id AND role='admin')`)
       .bind(...values,await hash(p.get('refresh_token')),now).run();
     if(result.meta.changes!==1)return err('invalid_grant');
   }else return err('unsupported_grant_type');
@@ -150,8 +167,9 @@ async function mcp(req,env,services) {
   const bearer=req.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/i)?.[1];
   if(!bearer)return authError(env);
   // Avoid running migrations or reading health data until an OAuth token is verified.
-  const grant=await env.DB.prepare(`SELECT users.id,users.role FROM mcp_grants JOIN users ON users.id=mcp_grants.user_id
-    WHERE access_hash=? AND access_expires>? AND role='admin'`).bind(await hash(bearer),CLOCK()).first().catch(()=>null);
+  const accessHash=await hash(bearer),time=CLOCK();
+  const readGrant=table=>env.DB.prepare(`SELECT users.id,users.role FROM ${table} JOIN users ON users.id=${table}.user_id WHERE access_hash=? AND access_expires>? AND role='admin'`).bind(accessHash,time).first().catch(()=>null);
+  const grant=await readGrant('mcp_grants')??await readGrant('mcp_native_grants');
   if(!grant)return authError(env);
   if(req.method!=='POST')return new Response(null,{status:405,headers:{...headers,Allow:'POST'}});
   if(req.headers.get('Origin')&&req.headers.get('Origin')!=='https://chatgpt.com')return err('forbidden',403);
@@ -193,7 +211,7 @@ export async function handleMcp(req,env,services) {
     const user=await services.authenticated(req,env);
     if(user?.role!=='admin')return err('forbidden',403);
     await services.ensureSchema(env);
-    await env.DB.batch(['mcp_consent','mcp_codes','mcp_grants'].map(table=>env.DB.prepare('DELETE FROM '+table+' WHERE user_id=?').bind(user.id)));
+    await env.DB.batch(['mcp_consent','mcp_codes','mcp_grants','mcp_native_consent','mcp_native_codes','mcp_native_grants'].map(table=>env.DB.prepare('DELETE FROM '+table+' WHERE user_id=?').bind(user.id)));
     return html('<h1>Pristup opozvan</h1><p>ChatGPT više ne može preuzimati podatke. Tvoja mjerenja nisu izbrisana.</p><p><a href="/account">Moj račun</a></p>');
   }
   return mcp(req,env,services);
