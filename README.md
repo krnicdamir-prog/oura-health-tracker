@@ -43,3 +43,7 @@ MCP endpoint: `https://oura-health-tracker.krnic-damir.workers.dev/mcp`. Koristi
 Access token traje jedan sat; refresh token se rotira i istječe nakon 180 dana neaktivnosti. **Moj račun → Opozovi ChatGPT pristup** odmah uklanja odobrenje, kodove i tokene, bez brisanja mjerenja. OAuth pristup je neovisan o Oura vezi; nije potrebno dijeliti lozinku ili ručno kopirati tokene. Javni su samo tehnički metapodaci. Dodavanje nove sheme je aditivno i nije potrebno omogućiti preview pristup produkcijskoj bazi.
 
 Lokalno pokreni `node --test test/*.test.js`. Nakon objave potvrdi da zahtjev prema `/mcp` bez tokena vraća 401, a OAuth metadata ispravno oglašava isti HTTPS resurs. Stvarni ChatGPT OAuth tijek treba provjeriti jednokratnim korisničkim odobrenjem prije korištenja privatnih mjerenja.
+
+## Uvoz povijesti krvnog tlaka
+
+U prijavljenom dashboardu odaberi CSV datoteku u odjeljku krvnog tlaka. Zaglavlje je `measured_at,systolic,diastolic,pulse`; datum i vrijeme su lokalni (`YYYY-MM-DDTHH:MM`), tlak se unosi u mmHg, a puls (bpm) može ostati prazan. Uvoz validira cijelu datoteku prije slanja, sprema skupine do 30 zapisa, vezuje zapise isključivo uz prijavljeni račun i preskače postojeće datume/vremena bez prepisivanja. Ako se uvoz prekine, sigurno ga možeš ponoviti. Povijest tlaka nije ograničena na prozor uvoza Oure. Nikad ne stavljaj stvarne zdravstvene podatke u Git repozitorij.

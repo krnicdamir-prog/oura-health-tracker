@@ -1,5 +1,5 @@
 import {handleMcp} from './mcp.js';
-import {finishOura, healthSnapshot, ouraEnabled, scheduledSync, savePressure, startOura, syncOura} from './oura.js';
+import {finishOura, healthSnapshot, ouraEnabled, scheduledSync, savePressure, importPressure, startOura, syncOura} from './oura.js';
 import migration from '../migrations/0001_oura.sql';
 
 const enc = new TextEncoder();
@@ -245,6 +245,12 @@ export default {
           if (method !== 'GET') return wrongMethod();
           await ensureOuraSchema(env);
           return responseJson(await healthSnapshot(env,user));
+        }
+        if (path === '/api/health/pressure/import') {
+          if (method !== 'POST') return wrongMethod();
+          await ensureOuraSchema(env);
+          const result=await importPressure(env,user,await postBody(request));
+          return result ? responseJson(result) : responseJson({error:'Neispravna mjerenja ili prevelika skupina.'},400);
         }
         if (path === '/api/health/pressure') {
           if (method !== 'POST') return wrongMethod();
