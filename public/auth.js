@@ -45,9 +45,16 @@
         if(!/^[a-f0-9]{32}$/.test(salt)) throw new Error('Neispravni podaci poslužitelja.');
         const derived=await derive(password,salt);
         await post('/login',{username,derived});
-        location.assign('/');
+        const next=new URLSearchParams(location.search).get('next');
+        let destination='/';
+        if(next?.startsWith('/mcp/oauth/authorize?')) {
+          const parsed=new URL(next,location.origin);
+          if(parsed.origin===location.origin && parsed.pathname==='/mcp/oauth/authorize') destination=parsed.pathname+parsed.search;
+        }
+        location.assign(destination);
       }
     } catch(e) { result.textContent=e.message || 'Pokušaj ponovno.'; button.disabled=false; }
     finally { document.querySelector('#password').value=''; }
   });
 })();
+
