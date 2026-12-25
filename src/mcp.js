@@ -17,7 +17,7 @@ const pkceHash=async s=>btoa(String.fromCharCode(...await sha(s))).replaceAll('+
 const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const headers={'Cache-Control':'no-store, private','Pragma':'no-cache','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"};
 const json=(body,status=200,more={})=>new Response(JSON.stringify(body),{status,headers:{...headers,'Content-Type':'application/json; charset=utf-8',...more}});
-const html=(body,status=200)=>new Response('<!doctype html><html lang="hr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Oura Health Tracker · ChatGPT</title><style>body{font:16px system-ui;background:#f5f7fa;color:#172739;padding:36px 20px}main{max-width:500px;background:white;border:1px solid #dfe5ec;border-radius:16px;margin:auto;padding:28px}h1{font-size:23px}p,li{line-height:1.55}button{font:inherit;background:#215bd8;color:white;border:0;border-radius:9px;padding:12px 16px;cursor:pointer;margin:8px 8px 0 0}.secondary{background:#556778}small{color:#516174}a{color:#215bd8}</style></head><body><main>'+body+'</main></body></html>',{status,headers:{...headers,'Content-Type':'text/html; charset=utf-8'}});
+const html=(body,status=200,extraHeaders={})=>new Response('<!doctype html><html lang="hr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Oura Health Tracker · ChatGPT</title><style>body{font:16px system-ui;background:#f5f7fa;color:#172739;padding:36px 20px}main{max-width:500px;background:white;border:1px solid #dfe5ec;border-radius:16px;margin:auto;padding:28px}h1{font-size:23px}p,li{line-height:1.55}button{font:inherit;background:#215bd8;color:white;border:0;border-radius:9px;padding:12px 16px;cursor:pointer;margin:8px 8px 0 0}.secondary{background:#556778}small{color:#516174}a{color:#215bd8}</style></head><body><main>'+body+'</main></body></html>',{status,headers:{...headers,'Content-Type':'text/html; charset=utf-8',...extraHeaders}});
 const redirect=url=>new Response(null,{status:303,headers:{...headers,Location:url}});
 const err=(code,status=400)=>json({error:code},status);
 const resource=env=>env.APP_ORIGIN+'/mcp';
@@ -91,9 +91,16 @@ async function authorize(req,env,services,url) {
     const p=url.searchParams, values=[await hash(nonce),user.id,user.session_id,p.get('state'),p.get('code_challenge'),CLOCK()+600];
     if(native(p))await env.DB.prepare('INSERT INTO mcp_native_consent(nonce_hash,user_id,session_id,state,challenge,expires_at,redirect_uri) VALUES(?,?,?,?,?,?,?)').bind(...values,p.get('redirect_uri')).run();
     else await env.DB.prepare('INSERT INTO mcp_consent(nonce_hash,user_id,session_id,state,challenge,expires_at) VALUES(?,?,?,?,?,?)').bind(...values).run();
-    return html('<h1>Odobri privatni pristup ChatGPT-u</h1><p>Račun: <b>'+escape(user.username)+'</b></p><p>ChatGPT će moći čitati svu dostupnu povijest Oura mjerenja i ručno uneseni tlak. Podaci će se vraćati u ChatGPT kad zatražiš analizu. Ne može mijenjati ili brisati mjerenja niti pristupiti drugim korisnicima.</p><p>Odobrenje zamjenjuje prethodnu vezu za istu aplikaciju (ChatGPT ili Codex). Možeš ga opozvati u izborniku Moj račun.</p><form method="post" action="/mcp/oauth/authorize"><input type="hidden" name="nonce" value="'+nonce+'"><button name="decision" value="allow">Odobri čitanje</button><button name="decision" value="deny" class="secondary">Odbij</button></form>');
+    return html('<h1>Odobri privatni pristup ChatGPT-u</h1><p>Račun: <b>'+escape(user.username)+'</b></p><p>ChatGPT će moći čitati svu dostupnu povijest Oura mjerenja i ručno uneseni tlak. Podaci će se vraćati u ChatGPT kad zatražiš analizu. Ne može mijenjati ili brisati mjerenja niti pristupiti drugim korisnicima.</p><p>Odobrenje zamjenjuje prethodnu vezu za istu aplikaciju (ChatGPT ili Codex). Možeš ga opozvati u izborniku Moj račun.</p><form method="post" action="/mcp/oauth/authorize"><input type="hidden" name="nonce" value="'+nonce+'"><button name="decision" value="allow">Odobri čitanje</button><button name="decision" value="deny" class="secondary">Odbij</button></form>',200,{
+      // A same-origin HTML POST needs a non-null Origin; keep the referrer
+      // origin-only and avoid sending the OAuth query to another destination.
+      'Referrer-Policy':'strict-origin',
+      // Some browsers enforce form-action against redirects as well. Allow
+      // only this already validated exact callback alongside the form origin.
+      'Content-Security-Policy':headers['Content-Security-Policy'].replace("form-action 'self'", "form-action 'self' "+p.get('redirect_uri'))
+    });
   }
-  if(!originOk(req,env))return html('<h1>Neispravan zahtjev</h1>',403);
+  if(!originOk(req,env))return html('<h1>Neispravan zahtjev</h1><p>Zaštita obrasca nije potvrdila izvor zahtjeva. Zatvori ovu stranicu i pokreni novo povezivanje iz ChatGPT-a.</p>',403);
   const user=await services.authenticated(req,env), p=await readForm(req);
   if(user?.role!=='admin'||!p||!hex.test(p.get('nonce')||'')||!['allow','deny'].includes(p.get('decision')))return html('<h1>Pristup nije odobren</h1>',403);
   await services.ensureSchema(env);
