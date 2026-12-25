@@ -24,3 +24,14 @@ Ploča prikazuje do 14 dana podataka koje Oura vrati iz `daily_resilience`: razi
 ## Provjera objave
 
 Nakon svake objave provjeri da neprijavljeni zahtjevi na `/` i `/index.html` vode na `/login` te da `/api/health` vraća HTTP 401 uz `Cache-Control: no-store, private`. Za funkcionalnu provjeru prijavi se, otvori **Moj račun**, provjeri stanje veze i nakon Oura odobrenja provjeri datum zadnje sinkronizacije i stvarna mjerenja.
+
+
+## Kardiovaskularno zdravlje
+
+Dashboard zasebno prati procijenjeni PWV (m/s), vaskularnu dob (godine) i VO₂ max (ml/kg/min), iz službenih Oura API V2 kolekcija `daily_cardiovascular_age` i `vO2_max`. Zasebni pokazivači postupno uvoze povijest do 14 kalendarskih mjeseci i osvježavaju nedavne podatke. Neuspješan dohvat ne briše postojeće podatke niti blokira uvoz osnovnih mjerenja. Dostupnost ovisi o Oura uređaju, članstvu, odobrenju i stvarnim mjerenjima. Tablica uključuje prosjeke 30, 90 i 365 dana te grafikon odabranog pokazatelja. Ručno uneseni tlak i puls po lokalnom datumu i vremenu Zagreba ostaju vezani uz lokalni korisnički račun, ne uz Oura vezu. Dnevni prosjeci tlaka jednako ponderiraju dane s mjerenjima. Ponavljanje istog datuma i minute ispravlja prethodni zapis. Podaci nisu dijagnoza.
+
+Pri objavi migracija je aditivna i pokreće se automatski pri prvom autentificiranom otvaranju dashboarda ili zakazanoj sinkronizaciji. Testiraj `node --test test/*.test.js` (Node.js 24).
+
+## Dodatni pokazatelji
+
+Izbornik skupina uključuje detalje sna, doprinose Sleep Score i Readiness, aktivnosti, disanja i stresa, treninge i sesije te dnevni sažetak pulsa. Dodatni izvori koriste vlastite pokazivače uvoza; tri se izvora obrađuju po sinkronizaciji da se ograniči opterećenje. Za nove skupine koje traže dodatne Oura dozvole odaberi **Dopuni Oura pristup**, potvrdi odobrenje na Oura stranici i koristi isti račun. Ponovno povezivanje ponovno uvozi Oura povijest; ručni tlak ostaje. Sirovi valni oblici, identifikatori uređaja, osobni profil i korisničke oznake nisu potrebni za ovaj numerički dashboard i ne pohranjuju se.

@@ -58,3 +58,33 @@ CREATE TABLE IF NOT EXISTS oura_resilience (
   sleep_recovery REAL,
   PRIMARY KEY(user_id, day)
 );
+
+CREATE TABLE IF NOT EXISTS oura_cardiovascular (
+  user_id TEXT NOT NULL REFERENCES oura_connections(user_id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  pulse_wave_velocity REAL,
+  vascular_age REAL,
+  vo2_max REAL,
+  PRIMARY KEY(user_id, day)
+);
+CREATE TABLE IF NOT EXISTS oura_cardio_cursors (
+  user_id TEXT NOT NULL REFERENCES oura_connections(user_id) ON DELETE CASCADE,
+  collection TEXT NOT NULL,
+  cursor TEXT NOT NULL,
+  PRIMARY KEY(user_id, collection)
+);
+CREATE TABLE IF NOT EXISTS blood_pressure (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  measured_at TEXT NOT NULL,
+  systolic INTEGER NOT NULL,
+  diastolic INTEGER NOT NULL,
+  pulse INTEGER,
+  PRIMARY KEY(user_id, measured_at)
+);
+CREATE TABLE IF NOT EXISTS oura_extra_daily (
+  user_id TEXT NOT NULL REFERENCES oura_connections(user_id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  source TEXT NOT NULL,
+  metrics TEXT NOT NULL,
+  PRIMARY KEY(user_id, day, source)
+);

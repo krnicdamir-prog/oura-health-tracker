@@ -1,4 +1,4 @@
-import {finishOura, healthSnapshot, ouraEnabled, scheduledSync, startOura, syncOura} from './oura.js';
+import {finishOura, healthSnapshot, ouraEnabled, scheduledSync, savePressure, startOura, syncOura} from './oura.js';
 import migration from '../migrations/0001_oura.sql';
 
 const enc = new TextEncoder();
@@ -161,7 +161,7 @@ async function logout(request,env) {
   return redirect('/login',eraseCookie());
 }
 async function ensureOuraSchema(env) {
-  const applied = await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='auth_attempts_time' AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_resilience')").first();
+  const applied = await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='auth_attempts_time' AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_resilience') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_cardiovascular') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_cardio_cursors') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='blood_pressure') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_extra_daily')").first();
   if (applied) return;
   await env.DB.batch(migration.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => env.DB.prepare(sql)));
 }
@@ -237,10 +237,20 @@ export default {
       if (path.startsWith('/api/')) {
         if (!user) return responseJson({error:'Nisi prijavljen.'},401);
         if (path === '/api/me') return method === 'GET' ? responseJson({username:user.username,role:user.role}) : wrongMethod();
-        if (path === '/api/health') return method === 'GET' ? responseJson(await healthSnapshot(env,user)) : wrongMethod();
+        if (path === '/api/health') {
+          if (method !== 'GET') return wrongMethod();
+          await ensureOuraSchema(env);
+          return responseJson(await healthSnapshot(env,user));
+        }
+        if (path === '/api/health/pressure') {
+          if (method !== 'POST') return wrongMethod();
+          await ensureOuraSchema(env);
+          return await savePressure(env,user,await postBody(request)) ? responseJson({ok:true}) : responseJson({error:'Provjeri datum i izmjerene vrijednosti.'},400);
+        }
         if (path === '/api/health/sync') {
           if (method !== 'POST') return wrongMethod();
           if (!ouraEnabled(env)) return unavailable();
+          await ensureOuraSchema(env);
           ctx.waitUntil(syncOura(env,user.id,true).catch(() => console.error('Oura sync unavailable')));
           return responseJson({ok:true},202);
         }
@@ -292,3 +302,4 @@ async function serveAsset(request, env) {
   for (const [name,value] of Object.entries(headers)) assetHeaders.set(name,value);
   return new Response(asset.body,{status:asset.status,headers:assetHeaders});
 }
+

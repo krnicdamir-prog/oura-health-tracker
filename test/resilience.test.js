@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {healthSnapshot, normalizeResilience, syncOura} from '../src/oura.js';
+import {healthSnapshot, normalizeResilience, normalizeCardio, normalizePressure, savePressure, syncOura} from '../src/oura.js';
 
 const schema = readFileSync(new URL('../migrations/0001_oura.sql', import.meta.url), 'utf8');
 test('validates dates and tiers, preserves zero and does not invent missing contributors', () => {
@@ -80,12 +80,26 @@ test('sync persists private scores; a 403 from Resilience does not block sleep o
       return Response.json({data:[{day:measurementDay,level:'solid',contributors:{stress:0,sleep_recovery:75}}]});
     }
     const start = url.searchParams.get('start_date');
+    if (kind === 'daily_cardiovascular_age' || kind === 'vO2_max') {
+      if (denied) return new Response(null,{status:403});
+      return Response.json({data:[kind === 'daily_cardiovascular_age'?{day:start,pulse_wave_velocity:7.4,vascular_age:54}:{day:start,vo2_max:38}]});
+    }
     return Response.json({data:kind === 'daily_sleep' ? [{day:start,score:sleepScore}] : []});
   });
   assert.equal(await syncOura(env, 'one'),true);
   assert.deepEqual((await healthSnapshot(env, {id:'one'})).resilience.map(row=>({...row})),
     [{day:measurementDay,level:'solid',stress:0,daytime_recovery:null,sleep_recovery:75}]);
   assert.deepEqual((await healthSnapshot(env, {id:'two'})).resilience,[]);
+  const first=(await healthSnapshot(env,{id:'one'})).cardiovascular;
+  assert.equal(first.length,1);
+  assert.equal(first[0].pulse_wave_velocity,7.4);
+  assert.equal(first[0].vascular_age,54);
+  assert.equal(first[0].vo2_max,38);
+  assert.deepEqual((await healthSnapshot(env,{id:'two'})).cardiovascular,[]);
+  assert.ok(await savePressure(env,{id:'one'},{measured_at:measurementDay+'T08:30',systolic:130,diastolic:81,pulse:57}));
+  assert.ok(await savePressure(env,{id:'one'},{measured_at:measurementDay+'T08:30',systolic:129,diastolic:80,pulse:null}));
+  assert.equal((await healthSnapshot(env,{id:'one'})).pressure[0].systolic,129);
+  assert.deepEqual((await healthSnapshot(env,{id:'two'})).pressure,[]);
   denied=true;
   sleepScore=82;
   DB.db.exec("UPDATE oura_connections SET next_sync_at=0 WHERE user_id='one'");
@@ -94,4 +108,27 @@ test('sync persists private scores; a 403 from Resilience does not block sleep o
   assert.equal(updated.connection.state,'ready');
   assert.equal(updated.resilience[0].level,'solid');
   assert.equal(updated.days[0].sleep_score,82);
+  assert.equal(updated.cardiovascular[0].pulse_wave_velocity,7.4);
+});
+
+
+test('cardiovascular normalization retains real numbers and latest VO2 measurement; rejects invalid pressure',()=>{
+  const values=normalizeCardio('vO2_max',[
+    {day:'2026-12-01',timestamp:'2026-12-01T10:00:00Z',vo2_max:38},
+    {day:'2026-12-01',timestamp:'2026-12-01T09:00:00Z',vo2_max:37},
+    {day:'2026-12-02',vo2_max:0}, {day:'2026-12-03',vo2_max:'38'}
+  ],'2026-12-01','2026-12-03');
+  assert.deepEqual([...values],[['2026-12-01',[38]]]);
+  assert.equal(normalizePressure({measured_at:'2026-02-30T12:00',systolic:130,diastolic:80},'2026-12-25'),null);
+  assert.equal(normalizePressure({measured_at:'2026-12-25T08:00',systolic:80,diastolic:130},'2026-12-25'),null);
+  assert.deepEqual(normalizePressure({measured_at:'2026-12-25T08:00',systolic:130,diastolic:80},'2026-12-25'),{measured_at:'2026-12-25T08:00',systolic:130,diastolic:80,pulse:null});
+});
+
+test('additional summaries preserve missing values, units and independent daily data', async()=>{
+  const {normalizeExtra}=await import('../src/extra.js');
+  const end='2026-12-25', start='2026-12-01';
+  assert.deepEqual([...normalizeExtra('daily_spo2',[{day:end,spo2_percentage:{average:97.8},breathing_disturbance_index:0}],start,end)],[[end,{spo2_avg:97.8,breathing_disturbance:0}]]);
+  assert.deepEqual([...normalizeExtra('sleep',[{day:end,type:'long_sleep',total_sleep_duration:25000,awake_time:3600,average_breath:14.5},{day:end,type:'nap',total_sleep_duration:500,average_breath:22}],start,end)],[[end,{sleep_average_breath:14.5,sleep_awake_time:60}]]);
+  assert.deepEqual([...normalizeExtra('daily_stress',[{day:end,stress_high:3600,recovery_high:0}],start,end)],[[end,{stress_stress_high:60,stress_recovery_high:0}]]);
+  assert.deepEqual([...normalizeExtra('heartrate',[{timestamp:end+'T08:00:00Z',bpm:60,source:'awake'},{timestamp:end+'T09:00:00Z',bpm:80,source:'awake'}],start,end)],[[end,{heart_mean:70,heart_min:60,heart_max:80,heart_awake:70,heart_samples:2}]]);
 });
