@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {healthSnapshot, normalizeResilience, normalizeCardio, normalizePressure, savePressure, syncOura} from '../src/oura.js';
+import {healthSnapshot, normalizeResilience, normalizeCardio, normalizePressure, savePressure, importPressure, syncOura} from '../src/oura.js';
 
 const schema = readFileSync(new URL('../migrations/0001_oura.sql', import.meta.url), 'utf8');
 test('validates dates and tiers, preserves zero and does not invent missing contributors', () => {
@@ -33,7 +33,7 @@ function d1() {
         bind(...input) { args = input; return this; },
         async first() { return stmt().get(...args); },
         async run() { return {meta:stmt().run(...args)}; },
-        async all() { return {results:stmt().all(...args)}; }
+        async all() { return /^\s*(INSERT|UPDATE|DELETE)/i.test(sql) ? {results:[],meta:stmt().run(...args)} : {results:stmt().all(...args)}; }
       };
     },
     async batch(statements) {
@@ -131,4 +131,16 @@ test('additional summaries preserve missing values, units and independent daily 
   assert.deepEqual([...normalizeExtra('sleep',[{day:end,type:'long_sleep',total_sleep_duration:25000,awake_time:3600,average_breath:14.5},{day:end,type:'nap',total_sleep_duration:500,average_breath:22}],start,end)],[[end,{sleep_average_breath:14.5,sleep_awake_time:60}]]);
   assert.deepEqual([...normalizeExtra('daily_stress',[{day:end,stress_high:3600,recovery_high:0}],start,end)],[[end,{stress_stress_high:60,stress_recovery_high:0}]]);
   assert.deepEqual([...normalizeExtra('heartrate',[{timestamp:end+'T08:00:00Z',bpm:60,source:'awake'},{timestamp:end+'T09:00:00Z',bpm:80,source:'awake'}],start,end)],[[end,{heart_mean:70,heart_min:60,heart_max:80,heart_awake:70,heart_samples:2}]]);
+});
+
+
+test('bulk pressure import keeps previous values, preserves old history and isolates accounts', async t=>{
+  const DB=d1();t.after(()=>DB.db.close());const env={DB};
+  DB.db.exec("INSERT INTO users VALUES ('first'),('second')");
+  const rows=[{measured_at:'2020-03-01T10:00',systolic:120,diastolic:78,pulse:null},{measured_at:'2020-03-02T10:00',systolic:126,diastolic:80,pulse:60}];
+  assert.deepEqual(await importPressure(env,{id:'first'},{rows}),{inserted:2,skipped:0});
+  assert.deepEqual(await importPressure(env,{id:'first'},{rows:[{...rows[0],systolic:150},rows[1]]}),{inserted:0,skipped:2});
+  assert.equal(await importPressure(env,{id:'first'},{rows:[rows[0],{...rows[1],measured_at:'bad'}]}),null);
+  assert.deepEqual((await healthSnapshot(env,{id:'first'})).pressure.map(row=>({...row})),[rows[1],rows[0]]);
+  assert.deepEqual((await healthSnapshot(env,{id:'second'})).pressure,[]);
 });

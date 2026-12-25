@@ -289,7 +289,9 @@ function cardioWindow(key,days) {
 }
 function renderCardioChart() {
   const key = element('cardioMetric').value;
-  const count = Number(element('cardioPeriod').value);
+  const period = element('cardioPeriod').value;
+  const dated=cardioRows(key).filter(row=>Number.isFinite(row.value)).map(row=>row.day).sort();
+  const count = period==='all' ? Math.max(2,Math.round((Date.parse(model.today)-Date.parse(dated[0]??model.today))/86400000)+1) : Number(period);
   const rows = cardioWindow(key,count).sort((a,b)=>a.day.localeCompare(b.day));
   const svg = element('cardioChart');
   svg.replaceChildren();
@@ -308,7 +310,7 @@ function renderCardioChart() {
   }
   for(const offset of [count-1,Math.floor(count/2),0]) {
     const d=new Date(model.today+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-offset);
-    graphic(svg,'text',{x:x(dayKey(d)),y:185,'text-anchor':'middle',fill:'#526479','font-size':12},dateFormat.format(d));
+    graphic(svg,'text',{x:x(dayKey(d)),y:185,'text-anchor':'middle',fill:'#526479','font-size':12},(count>365?monthFormat:dateFormat).format(d));
   }
   rows.forEach((row,i)=>{
     const prev=rows[i-1];
@@ -369,6 +371,39 @@ element('pressureForm').addEventListener('submit',async event=>{
     await load();
   } catch {status.textContent='Mjerenje nije spremljeno. Provjeri datum i vrijednosti pa pokušaj ponovno.';}
   finally {button.disabled=false;}
+});
+
+element('pressureImportForm').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const button=event.currentTarget.querySelector('button');
+  const status=element('pressureImportStatus');
+  const file=element('pressureFile').files[0];
+  if(!file || file.size>250000){status.textContent='Odaberi CSV datoteku do 250 KB.';return;}
+  button.disabled=true;
+  let inserted=0,skipped=0;
+  try {
+    const lines=(await file.text()).replace(/^\uFEFF/,'').trim().split(/\r?\n/);
+    const delimiter=lines[0].includes(';')?';':',';
+    if(lines.shift().trim().toLowerCase().split(delimiter).map(s=>s.trim()).join(',')!=='measured_at,systolic,diastolic,pulse')throw new Error('Zaglavlje CSV-a nije ispravno.');
+    const rows=lines.filter(line=>line.trim()).map((line,i)=>{
+      const parts=line.split(delimiter).map(s=>s.trim());
+      const [measured_at,a,b,c]=parts;
+      const systolic=Number(a),diastolic=Number(b),pulse=c===''?null:Number(c);
+      if(parts.length!==4||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(measured_at)||!Number.isFinite(Date.parse(measured_at+'Z'))||new Date(measured_at+'Z').toISOString().slice(0,16)!==measured_at||measured_at.slice(0,10)>model.today||!Number.isInteger(systolic)||systolic<40||systolic>300||!Number.isInteger(diastolic)||diastolic<20||diastolic>200||systolic<=diastolic||(pulse!==null&&(!Number.isInteger(pulse)||pulse<20||pulse>300)))throw new Error('Provjeri CSV redak '+(i+2)+'.');
+      return {measured_at,systolic,diastolic,pulse};
+    });
+    if(!rows.length||rows.length>3000)throw new Error('Datoteka mora sadržavati između 1 i 3000 mjerenja.');
+    for(let i=0;i<rows.length;i+=30){
+      status.textContent='Uvoz '+Math.min(i+30,rows.length)+' / '+rows.length+'…';
+      const response=await fetch('/api/health/pressure/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rows:rows.slice(i,i+30)})});
+      if(!response.ok)throw new Error('Uvoz je prekinut. Ponovni uvoz sigurno preskače već spremljena mjerenja.');
+      const result=await response.json();inserted+=result.inserted;skipped+=result.skipped;
+    }
+    status.textContent=`Spremljeno ${inserted} novih mjerenja; preskočeno ${skipped} postojećih.`;
+    element('pressureFile').value='';
+    await load();
+  } catch(error){status.textContent=error.message+` Spremljeno: ${inserted}.`;if(inserted)await load();}
+  finally{button.disabled=false;}
 });
 
 function render() {

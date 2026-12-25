@@ -381,6 +381,18 @@ export async function savePressure(env,user,body) {
   return true;
 }
 
+export async function importPressure(env,user,body) {
+  const rows=body?.rows;
+  if (!Array.isArray(rows) || !rows.length || rows.length>30) return null;
+  const values=rows.map(row=>normalizePressure(row,localDay()));
+  if(values.some(row=>!row)) return null;
+  const statements=values.map(value=>env.DB.prepare(`INSERT INTO blood_pressure(user_id,measured_at,systolic,diastolic,pulse) VALUES(?,?,?,?,?)
+    ON CONFLICT(user_id,measured_at) DO NOTHING`).bind(user.id,value.measured_at,value.systolic,value.diastolic,value.pulse));
+  const results=await env.DB.batch(statements);
+  const inserted=results.reduce((sum,result)=>sum+Number(result.meta?.changes??0),0);
+  return {inserted,skipped:rows.length-inserted};
+}
+
 async function saveWindow(env, connection, days, nextCursor, start, end) {
   const keys = [connection.user_id, connection.generation, connection.lease];
   const statements = [env.DB.prepare(`DELETE FROM oura_daily WHERE user_id=? AND day BETWEEN ? AND ?
@@ -458,8 +470,8 @@ export async function scheduledSync(env) {
 export async function healthSnapshot(env, user) {
   const today = localDay();
   const snapshot = {today, enabled: ouraEnabled(env), connection: null, days: [], resilience: [], cardiovascular: [], pressure: [], extraDefinitions};
-  const pressure = await env.DB.prepare('SELECT measured_at,systolic,diastolic,pulse FROM blood_pressure WHERE user_id=? AND measured_at>=? ORDER BY measured_at DESC')
-    .bind(user.id, firstHistoryDay(today)).all().catch(() => null);
+  const pressure = await env.DB.prepare('SELECT measured_at,systolic,diastolic,pulse FROM blood_pressure WHERE user_id=? ORDER BY measured_at DESC')
+    .bind(user.id).all().catch(() => null);
   snapshot.pressure = pressure?.results ?? [];
   if (!snapshot.enabled) {
     if (user.role === 'admin') snapshot.setupIssues = ouraSetupIssues(env);
