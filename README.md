@@ -47,3 +47,5 @@ Lokalno pokreni `node --test test/*.test.js`. Nakon objave potvrdi da zahtjev pr
 ## Uvoz povijesti krvnog tlaka
 
 U prijavljenom dashboardu odaberi CSV datoteku u odjeljku krvnog tlaka. Zaglavlje je `measured_at,systolic,diastolic,pulse`; datum i vrijeme su lokalni (`YYYY-MM-DDTHH:MM`), tlak se unosi u mmHg, a puls (bpm) može ostati prazan. Uvoz validira cijelu datoteku prije slanja, sprema skupine do 30 zapisa, vezuje zapise isključivo uz prijavljeni račun i preskače postojeće datume/vremena bez prepisivanja. Ako se uvoz prekine, sigurno ga možeš ponoviti. Povijest tlaka nije ograničena na prozor uvoza Oure. Nikad ne stavljaj stvarne zdravstvene podatke u Git repozitorij.
+
+Desktop Codex koristi zaseban službeni CIMD identitet `https://chatgpt.com/oauth/codex/client.json` i povratni URL na `http://127.0.0.1:<port>/callback`. Dopušten je isključivo taj doslovni loopback host, putanja i neprivilegirani port; pri razmjeni koda moraju se poklapati točan URI, klijent, resurs i PKCE. Odvojene native tablice omogućuju zasebnu rotaciju web i desktop odobrenja; opcija za opoziv ukida oba.

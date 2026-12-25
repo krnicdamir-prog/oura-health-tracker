@@ -163,7 +163,7 @@ async function logout(request,env) {
   return redirect('/login',eraseCookie());
 }
 async function ensureOuraSchema(env) {
-  const applied = await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='auth_attempts_time' AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_resilience') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_cardiovascular') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_cardio_cursors') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='blood_pressure') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_extra_daily') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_grants') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_codes') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_consent')").first();
+  const applied = await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='auth_attempts_time' AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_resilience') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_cardiovascular') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_cardio_cursors') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='blood_pressure') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='oura_extra_daily') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_grants') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_codes') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_consent') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_native_consent') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_native_codes') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_native_grants')").first();
   if (applied) return;
   await env.DB.batch(migration.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => env.DB.prepare(sql)));
 }
@@ -303,7 +303,10 @@ export default {
       env.DB.prepare('DELETE FROM account_invites WHERE expires_at<=?').bind(time),
       env.DB.prepare('DELETE FROM mcp_consent WHERE expires_at<=?').bind(time),
       env.DB.prepare('DELETE FROM mcp_codes WHERE expires_at<=?').bind(time),
-      env.DB.prepare('DELETE FROM mcp_grants WHERE refresh_expires<=?').bind(time)
+      env.DB.prepare('DELETE FROM mcp_grants WHERE refresh_expires<=?').bind(time),
+      env.DB.prepare('DELETE FROM mcp_native_consent WHERE expires_at<=?').bind(time),
+      env.DB.prepare('DELETE FROM mcp_native_codes WHERE expires_at<=?').bind(time),
+      env.DB.prepare('DELETE FROM mcp_native_grants WHERE refresh_expires<=?').bind(time)
     ]);
     await scheduledSync(env);
   }
