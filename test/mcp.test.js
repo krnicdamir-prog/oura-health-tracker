@@ -36,7 +36,7 @@ test('OAuth rejects unauthorized and other users; issues one-use PKCE code, rota
   assert.equal((await call(path)).status,303);
   assert.equal((await call('/mcp/oauth/authorize?'+new URLSearchParams({...query,redirect_uri:'https://evil.invalid'}),{headers:{'X-Test-User':'owner'}})).status,400);
   const consent=await call(path,{headers:{'X-Test-User':'owner'}});
-  assert.equal(consent.status,200);const nonce=(await consent.text()).match(/name="nonce" value="([a-f0-9]+)"/)[1];
+  assert.equal(consent.status,200);assert.equal(consent.headers.get('Referrer-Policy'),'strict-origin');assert.ok(consent.headers.get('Content-Security-Policy').includes(redirect));const nonce=(await consent.text()).match(/name="nonce" value="([a-f0-9]+)"/)[1];
   assert.equal((await post('/mcp/oauth/authorize',{nonce,decision:'allow'},{Origin:'https://evil.invalid','X-Test-User':'owner'})).status,403);
   const allowed=await post('/mcp/oauth/authorize',{nonce,decision:'allow'},{Origin:origin,'X-Test-User':'owner'});
   assert.equal(allowed.status,303);const callback=new URL(allowed.headers.get('Location'));
@@ -86,8 +86,9 @@ test('Codex native OAuth permits only verified loopback callback, binds exact po
   for(const uri of ['https://example.test/callback','http://127.0.0.1.evil.test:49153/callback','http://127.0.0.1:49153/other','http://127.0.0.1:49153/callback?x=1',redirect,'http://127.0.0.1:80/callback'])assert.equal((await authorize({...query,redirect_uri:uri},owner)).status,400);
   assert.equal((await authorize({...query,client_id:client},owner)).status,400);
   assert.equal((await authorize(query)).status,303);
-  const consent=await authorize(query,owner);assert.equal(consent.status,200);
+  const consent=await authorize(query,owner);assert.equal(consent.status,200);assert.equal(consent.headers.get('Referrer-Policy'),'strict-origin');assert.ok(consent.headers.get('Content-Security-Policy').includes("form-action 'self' "+local));
   const nonce=(await consent.text()).match(/name="nonce" value="([a-f0-9]+)"/)[1];
+  assert.equal((await post('/mcp/oauth/authorize',{nonce,decision:'allow'},{...owner,Origin:'null'})).status,403);
   const allowed=await post('/mcp/oauth/authorize',{nonce,decision:'allow'},owner);assert.equal(allowed.status,303);
   const cb=new URL(allowed.headers.get('Location'));assert.equal(cb.origin,'http://127.0.0.1:49153');assert.equal(cb.pathname,'/callback');assert.equal(cb.searchParams.get('iss'),origin);
   const exchange={client_id:nativeClient,resource,grant_type:'authorization_code',code:cb.searchParams.get('code'),code_verifier:verifier,redirect_uri:local};
